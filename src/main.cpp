@@ -1,8 +1,13 @@
 #include "shell.hpp"
 
 #include <iostream>
+#include <fcntl.h>
+#include <unistd.h>
 
 int main(int argc, char** argv) {
+    // Keep private pipes and files out of the standard descriptor slots.
+    for (int fd = 0; fd < 3; ++fd)
+        if (fcntl(fd, F_GETFD) < 0 && open("/dev/null", O_RDWR) != fd) return 1;
     mini::Shell shell;
     if (argc == 1) return shell.run();
     if (argc == 3 && std::string(argv[1]) == "-c") return shell.runLine(argv[2]);

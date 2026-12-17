@@ -15,7 +15,7 @@ private:
     int status_ = 0;
     bool exiting_ = false;
 
-    int execute(Args args);
+    int execute(Pipeline& pipeline);
     bool isBuiltin(const std::string& name) const;
     int builtin(const Args& args);
 };

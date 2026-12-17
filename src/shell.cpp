@@ -29,10 +29,12 @@ std::string currentDirectory() {
 
 int Shell::runLine(const std::string& line) {
     try {
-        auto command = parse(line);
-        Args args;
-        for (const auto& word : command.words) args.push_back(expandWord(word, status_));
-        if (!args.empty()) status_ = execute(std::move(args));
+        auto pipeline = parse(line);
+        for (auto& command : pipeline) {
+            for (auto& word : command.words) word = expandWord(word, status_);
+            for (auto& file : command.redirects) file.path = expandWord(file.path, status_);
+        }
+        if (!pipeline.empty()) status_ = execute(pipeline);
     } catch (const std::invalid_argument& e) {
         status_ = error(e.what(), 2);
     }

@@ -47,9 +47,10 @@ bool validName(const std::string& name) {
            std::all_of(name.begin() + 1, name.end(), nameChar);
 }
 
-Command parse(const std::string& line) {
+static std::vector<std::string> lex(const std::string& line) {
     if (line.find('\0') != std::string::npos) throw std::invalid_argument("NUL in input");
-    Command command;
+    std::vector<std::string> tokens;
+    const std::string operators = "|<>&;";
     size_t i = 0;
     while (i < line.size()) {
         if (std::isspace(static_cast<unsigned char>(line[i]))) {
@@ -58,12 +59,17 @@ Command parse(const std::string& line) {
         }
         if (line[i] == '#') break;
         const size_t start = i;
+        if (operators.find(line[i]) != std::string::npos) {
+            char op = line[i++];
+            if (i < line.size() && line[i] == op && op == '>') ++i;
+            tokens.push_back(line.substr(start, i - start));
+            continue;
+        }
         char quote = 0;
         while (i < line.size()) {
             char c = line[i];
             if (!quote && std::isspace(static_cast<unsigned char>(c))) break;
-            if (!quote && std::string("|<>&;").find(c) != std::string::npos)
-                throw std::invalid_argument("unexpected operator");
+            if (!quote && operators.find(c) != std::string::npos) break;
             ++i;
             if (c == '\\' && quote != '\'') {
                 if (i == line.size()) throw std::invalid_argument("trailing escape");
@@ -75,9 +81,35 @@ Command parse(const std::string& line) {
             }
         }
         if (quote) throw std::invalid_argument("unclosed quote");
-        command.words.push_back(line.substr(start, i - start));
+        tokens.push_back(line.substr(start, i - start));
     }
-    return command;
+    return tokens;
+}
+
+Pipeline parse(const std::string& line) {
+    auto tokens = lex(line);
+    if (tokens.empty()) return {};
+    Pipeline pipeline(1);
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        auto& command = pipeline.back();
+        const auto& token = tokens[i];
+        if (token == "|") {
+            if (command.words.empty()) throw std::invalid_argument("empty pipeline stage");
+            pipeline.emplace_back();
+        } else if (token == "<" || token == ">" || token == ">>") {
+            if (++i == tokens.size() || tokens[i].find_first_of("|<>&;") == 0)
+                throw std::invalid_argument("missing redirection target");
+            auto kind = token == "<" ? Redirect::Input :
+                        token == ">" ? Redirect::Output : Redirect::Append;
+            command.redirects.push_back({kind, tokens[i]});
+        } else if (token == "&" || token == ";") {
+            throw std::invalid_argument("unexpected operator");
+        } else {
+            command.words.push_back(token);
+        }
+    }
+    if (pipeline.back().words.empty()) throw std::invalid_argument("missing command");
+    return pipeline;
 }
 
 std::string expandWord(const std::string& raw, int status) {

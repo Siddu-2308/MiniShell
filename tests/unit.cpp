@@ -15,11 +15,18 @@ static void rejects(const std::string& line) {
 
 int main() {
     assert(validName("_abc123") && !validName("9abc") && !validName("x-y"));
-    assert(parse("  # blank").words.empty());
-    auto cmd = parse("  echo  abc#def   '$?' \"$?\" # comment");
+    assert(parse("  # blank").empty());
+    auto cmd = parse("  echo  abc#def   '$?' \"$?\" # comment").at(0);
     assert(cmd.words.size() == 4 && cmd.words[1] == "abc#def");
     assert(expandWord(cmd.words[2], 42) == "$?");
     assert(expandWord(cmd.words[3], 42) == "42");
+    auto pipe = parse("cat<in|tr a b >out >>log");
+    assert(pipe.size() == 2 && pipe[0].redirects[0].kind == Redirect::Input);
+    assert(pipe[1].redirects.size() == 2 && pipe[1].redirects[1].kind == Redirect::Append);
+    assert(expandWord("a\\|b", 0) == "a|b");
+    rejects("a |");
+    rejects("a > | b");
+    rejects("| x");
     rejects("echo 'open");
     rejects("echo \\");
     rejects(std::string("a\0b", 3));
