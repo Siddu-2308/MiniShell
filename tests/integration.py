@@ -1,6 +1,7 @@
 """Run MiniShell as a black box. Only the Python standard library is needed."""
 import os
 import pty
+import resource
 import select
 import signal
 import time
@@ -68,6 +69,24 @@ class ShellTests(unittest.TestCase):
         for line in ["cat |", "echo > >file", "echo | | cat", "| pwd"]:
             self.shell(line, 2)
 
+    def test_partial_pipeline_cleanup(self):
+        # Standard fds, event pipe, launch gate and one data pipe fit. The
+        # next pipe fails after the first fork. That child must be reaped.
+        def limit_fds():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (9, 9))
+
+        result = subprocess.run([SHELL, "-c", "sleep 30|cat|cat; echo $?; echo recovered"],
+                                text=True, capture_output=True, input="", timeout=4,
+                                cwd=self.home, env=self.env, preexec_fn=limit_fds)
+        self.assertIn("Too many open files", result.stderr)
+        self.assertEqual(result.stdout, "1\nrecovered\n")
+        self.assertEqual(result.returncode, 0)
+
+    def test_full_device(self):
+        result = self.shell("echo broken >/dev/full; echo $?; echo ok")
+        self.assertEqual(result.stdout, "1\nok\n")
+        self.assertIn("write failed", result.stderr)
+
     def test_descriptor_reuse(self):
         result = self.shell("echo x >out\n" * 400 + "cat <out|cat")
         self.assertEqual(result.stdout, "x\n")
@@ -80,6 +99,74 @@ class ShellTests(unittest.TestCase):
         self.shell("echo 'oops", 2)
         self.shell("/tmp", 126)
 
+
+    def test_chain(self):
+        code = ("false && echo wrong >never || echo recovered=$?; true || false && echo yes; "
+                "export NAME=mini && echo $NAME; false && echo ${BAD!}; echo $?; "
+                "exit 17; echo wrong")
+        result = self.shell(code, 17, command=True)
+        self.assertEqual(result.stdout, "recovered=1\nyes\nmini\n1\n")
+        self.assertFalse((self.home / "never").exists())
+        self.assertFalse(result.stderr)
+        for bad in ["a &&", "true ||| false", "a; ; b", "echo x && c &", "&& echo"]:
+            self.shell(bad, 2, command=True)
+
+    def test_alias(self):
+        result = self.shell("alias hi='echo hello'; alias say=hi; say world|tr a-z A-Z\n"
+                            "alias echo='echo prefix'; echo now; unalias echo; echo plain\n"
+                            "alias hi; unalias hi; hi", 127)
+        self.assertEqual(result.stdout, "HELLO WORLD\nprefix now\nplain\nhi=echo hello\n")
+        self.shell("alias a=b; alias b=a; a", 2)
+        self.shell("alias bad='echo a | cat'", 2)
+
+    def test_glob(self):
+        for name in ["a.txt", "b.txt", "b.tmp", "c.txt", "space here", "*literal"]:
+            (self.home / name).touch()
+        result = self.shell(r"""echo [ab].txt ?.tmp *.none \* '*.txt' "*"*
+printf '%s\n' s*
+echo ~/a.txt
+export X='*.txt'; echo "$X" $X""")
+        self.assertEqual(result.stdout, "a.txt b.txt b.tmp *.none * *.txt *literal\n"
+                         f"space here\n{self.home}/a.txt\n*.txt a.txt b.txt c.txt\n")
+        self.shell("echo nope >*.txt", 2)
+        self.assertFalse((self.home / "a.txt").read_text())
+
+    def test_timing_status(self):
+        result = self.shell("time echo a | grep z; echo $?")
+        self.assertRegex(result.stderr, r"elapsed [0-9.e+-]+ ms")
+        self.assertEqual(result.stdout, "1\n")
+        self.shell("time", 2)
+        self.shell("time sleep 1 &", 2)
+
+    def test_script(self):
+        script = self.home / "demo.msh"
+        script.write_text("# script\nexport LABEL='test file'\necho \"$LABEL\"; cat\nexit 23\necho bad\n")
+        result = subprocess.run([SHELL, script], cwd=self.home, env=self.env, input="stdin\n",
+                                text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 23, result)
+        self.assertEqual(result.stdout, "test file\nstdin\n")
+        self.assertFalse((self.home / ".minishell_history").exists())
+        self.assertEqual(self.shell("echo a\necho b", command=True).stdout, "a\nb\n")
+        self.assertEqual(self.shell("head -n1\ndata\n").stdout, "data\n")
+
+    def test_bash_common_subset(self):
+        cases = [
+            r"""printf '<%s>\n' "two words" 'a|b' escaped\ space ''""",
+            "export TEST=abc; echo $TEST; unset TEST; echo \"$TEST\"",
+            "echo a>file; echo b>>file; cat <file | tr a-z A-Z | sort -r",
+            "false && echo skip || echo ok; true || echo x && echo y",
+            "false | true; echo $?; true | false",
+            "touch one.c two.c; echo *.c '*.c' ??x",
+            "cd /; pwd; echo $PWD",
+            "exit 19",
+        ]
+        for source in cases:
+            with self.subTest(source=source):
+                bash = subprocess.run(["bash", "--noprofile", "--norc", "-c", source],
+                                      capture_output=True, text=True, input="", env=self.env,
+                                      cwd=self.home, timeout=5)
+                ours = self.shell(source, bash.returncode, command=True)
+                self.assertEqual((ours.stdout, ours.stderr), (bash.stdout, bash.stderr))
 
     def test_background(self):
         script = "".join(f"echo {i} | cat >part{i} &\n" for i in range(24))
@@ -97,6 +184,10 @@ class ShellTests(unittest.TestCase):
             self.shell(command, 1)
         for command in ["kill -1", "kill 0", "kill -BAD %1"]:
             self.shell(command, 2)
+
+    def test_terminate_stopped_group(self):
+        result = self.shell("sleep 30|cat & kill -STOP %1; wait %1; jobs; kill %1; wait %1", 143)
+        self.assertIn("[1] Stopped", result.stdout)
 
     def test_idle_reaping(self):
         with subprocess.Popen([SHELL], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -130,6 +221,8 @@ class Terminal:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(home)
+            os.environ.pop("MINISHELL_PROMPT", None)
+            os.environ.pop("MINISHELL_HISTORY", None)
             os.environ.update(HOME=str(home), LC_ALL="C", TERM="dumb", NO_COLOR="1")
             os.execv(SHELL, [SHELL])
         self.pending = b""
@@ -161,7 +254,14 @@ class Terminal:
             self.send(b"\x03")
             time.sleep(0.03)
             self.send(b"exit 0\n")
-            eventually(lambda: os.waitpid(self.pid, os.WNOHANG)[0] == self.pid)
+            def exited():
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+                if pid:
+                    if status != 0:
+                        raise AssertionError(f"shell exited with wait status {status}")
+                    return True
+                return False
+            eventually(exited)
         except (OSError, AssertionError):
             try:
                 os.kill(self.pid, signal.SIGKILL)
@@ -198,6 +298,41 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(os.tcgetpgrp(tty.fd), tty.pid)
         self.assertIn(b"\r\n130\r\n", tty.command(b"echo $?"))
         self.assertNotIn(b"[1]", tty.command(b"jobs"))
+
+    def test_editing_and_completion(self):
+        (self.home / "unique file.txt").write_text("contents\n")
+        tty = self.tty
+        tty.send(b"cat uniq\t\n")
+        tty.expect(b"\r\ncontents\r\n")
+        tty.expect(b"$ ")
+        tty.command(b"alias zzminitest='echo completed'")
+        tty.send(b"zzmini\t\n")
+        tty.expect(b"\r\ncompleted\r\n")
+        tty.expect(b"$ ")
+        tty.send(b"echo ac\x1b[Db\n")
+        tty.expect(b"\r\nabc\r\n")
+        tty.expect(b"$ ")
+        tty.send(b"\x1b[A\n")
+        tty.expect(b"\r\nabc\r\n")
+        tty.expect(b"$ ")
+
+    def test_history_sessions(self):
+        self.tty.command(b"echo remembered")
+        self.tty.command(b" echo private")
+        history = self.home / ".minishell_history"
+        self.assertEqual(history.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(history.read_text(), "echo remembered\n")
+        other = Terminal(self.home)
+        self.addCleanup(other.close)
+        self.assertIn(b"1  echo remembered", other.command(b"history"))
+
+    def test_prompt(self):
+        tty = self.tty
+        tty.send(b"prompt 'test %d [%?] > '\n")
+        tty.expect(b"test ~ [0] > ")
+        tty.send(b"false\n")
+        tty.expect(b"test ~ [1] > ")
+        tty.command(b"prompt --reset")
 
     def test_background_tty_read(self):
         tty = self.tty

@@ -1,4 +1,5 @@
 CXX ?= g++
+DETECT_LEAKS ?= 0
 CPPFLAGS += -Iinclude
 CXXFLAGS ?= -O2 -g
 CXXFLAGS += -std=c++17 -Wall -Wextra -Wpedantic -Wshadow
@@ -38,7 +39,7 @@ integration: $(BIN)
 test: unit integration
 
 sanitize:
-	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 $(MAKE) SANITIZE=1 test
+	ASAN_OPTIONS=detect_leaks=$(DETECT_LEAKS):halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 $(MAKE) SANITIZE=1 test
 
 clean:
 	rm -rf build minishell

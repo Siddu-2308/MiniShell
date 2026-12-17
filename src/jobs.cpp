@@ -124,13 +124,17 @@ bool JobControl::init(bool interactive) {
     if (!events_.create(O_NONBLOCK)) return false;
     wakeFd = events_.writer.get();
     shellGroup_ = getpgrp();
-    if (isatty(STDIN_FILENO) && tcgetpgrp(STDIN_FILENO) >= 0) {
+    pid_t owner = isatty(STDIN_FILENO) ? tcgetpgrp(STDIN_FILENO) : -1;
+    if (owner >= 0 && (interactive || owner == shellGroup_)) {
         // A nested interactive shell must first be brought into the foreground
         // by its parent. Taking the terminal early steals the parent's prompt.
         if (interactive) {
             if (!install(SIGTTIN, SIG_DFL)) return false;
-            while (tcgetpgrp(STDIN_FILENO) != shellGroup_)
+            while (owner != shellGroup_) {
                 if (kill(-shellGroup_, SIGTTIN) < 0) return false;
+                owner = tcgetpgrp(STDIN_FILENO);
+                if (owner < 0) return false;
+            }
         }
         if (!install(SIGTTOU, SIG_IGN) || !install(SIGTTIN, SIG_IGN)) return false;
         if (interactive && shellGroup_ != getpid()) {
@@ -299,8 +303,11 @@ int JobControl::sendSignal(const std::vector<std::string>& args) {
         Job* job = lookup(target);
         if (!job || job->state() == State::Done) return error("kill: no such job");
         if (kill(-job->group, sig) < 0) return systemError("kill");
-        if (sig == SIGCONT) job->continued();
-        if (sig == SIGTERM && job->state() == State::Stopped) kill(-job->group, SIGCONT);
+        // A stopped process cannot act on a pending TERM until resumed.
+        // Mark it active so an immediate wait collects the final status.
+        if (sig == SIGCONT || sig == SIGKILL) job->continued();
+        if (sig == SIGTERM && job->state() == State::Stopped &&
+            kill(-job->group, SIGCONT) == 0) job->continued();
     } else {
         int pid = positive(target);
         if (pid < 0) return error("kill: expected positive PID", 2);

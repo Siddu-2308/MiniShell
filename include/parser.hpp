@@ -21,14 +21,19 @@ struct Command {
 
 using Pipeline = std::vector<Command>;
 
+enum class When { Always, Success, Failure };
+
 struct Statement {
     Pipeline pipeline;
+    When when = When::Always;
+    bool timed = false;
     bool background = false;
     std::string label;
 };
 
 std::vector<Statement> parse(const std::string& line);
-std::string expandWord(const std::string& raw, int status);
+std::vector<std::string> expandWord(const std::string& raw, int status);
+std::vector<std::string> aliasWords(const std::string& value);
 bool validName(const std::string& name);
 
 } // namespace mini

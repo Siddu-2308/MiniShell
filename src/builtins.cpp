@@ -1,5 +1,6 @@
 #include "shell.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdlib>
 #include <iostream>
@@ -7,16 +8,60 @@
 
 namespace mini {
 
+const Args Shell::builtins_ = {
+    "alias", "bg", "cd", "echo", "exit", "export", "fg", "help", "history",
+    "jobs", "kill", "prompt", "pwd", "unalias", "unset", "wait"
+};
+
 bool Shell::isBuiltin(const std::string& name) const {
-    return name == "cd" || name == "pwd" || name == "exit" || name == "echo" ||
-           name == "jobs" || name == "fg" || name == "bg" || name == "kill" ||
-           name == "wait" || name == "help" || name == "export" || name == "unset";
+    return std::find(builtins_.begin(), builtins_.end(), name) != builtins_.end();
+}
+
+int Shell::alias(const Args& args) {
+    if (args[0] == "unalias") {
+        if (args.size() != 2) return error("usage: unalias NAME", 2);
+        return aliases_.erase(args[1]) ? 0 : error("unalias: no such alias");
+    }
+    if (args.size() == 1) {
+        for (const auto& item : aliases_) std::cout << item.first << "=" << item.second << '\n';
+        return 0;
+    }
+    if (args.size() != 2) return error("usage: alias NAME='command [arguments]'", 2);
+    auto eq = args[1].find('=');
+    std::string key = args[1].substr(0, eq);
+    if (eq == std::string::npos) {
+        auto it = aliases_.find(key);
+        if (it == aliases_.end()) return error("alias: no such alias");
+        std::cout << key << "=" << it->second << '\n';
+        return 0;
+    }
+    if (!validName(key) || key == "time") return error("alias: invalid name", 2);
+    std::string value = args[1].substr(eq + 1);
+    try {
+        aliasWords(value);
+    } catch (const std::invalid_argument& e) {
+        return error(e.what(), 2);
+    }
+    aliases_[key] = std::move(value);
+    return 0;
 }
 
 int Shell::builtin(const Args& args, bool child) {
     const auto& name = args[0];
     if (name == "jobs" || name == "fg" || name == "bg" || name == "kill" || name == "wait")
         return jobs_.builtin(args, child);
+    if (name == "alias" || name == "unalias") return alias(args);
+    if (name == "history") {
+        size_t index = 1;
+        for (const auto& line : history_.lines()) std::cout << index++ << "  " << line << '\n';
+        return 0;
+    }
+    if (name == "prompt") {
+        if (args.size() != 2) return error("usage: prompt 'format' or prompt --reset", 2);
+        int rc = args[1] == "--reset" ? unsetenv("MINISHELL_PROMPT") :
+                 setenv("MINISHELL_PROMPT", args[1].c_str(), 1);
+        return rc == 0 ? 0 : systemError("prompt");
+    }
     if (name == "exit") {
         if (args.size() > 2) return error("exit: too many arguments", 2);
         int code = status_;
@@ -66,7 +111,10 @@ int Shell::builtin(const Args& args, bool child) {
             if (result < 0) return systemError(name);
         }
     } else {
-        std::cout << "MiniShell built-ins: cd pwd exit echo help export unset jobs fg bg kill wait\n";
+        std::cout << "MiniShell  |  built-ins\n  ";
+        for (const auto& item : builtins_) std::cout << item << ' ';
+        std::cout << "\n  cmd | cmd   <in >out >>log   cmd &   jobs   fg %1   bg %1   kill %1\n"
+                     "  a && b || c   a ; b   time cmd   echo $?   prompt '%d $ '   Tab   Up/Down\n";
     }
     return 0;
 }

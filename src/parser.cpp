@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstdlib>
 #include <stdexcept>
+#include <string_view>
+#include <glob.h>
 #include <unistd.h>
 
 namespace mini {
@@ -61,7 +63,7 @@ static std::vector<std::string> lex(const std::string& line) {
         const size_t start = i;
         if (operators.find(line[i]) != std::string::npos) {
             char op = line[i++];
-            if (i < line.size() && line[i] == op && op == '>') ++i;
+            if (i < line.size() && line[i] == op && (op == '>' || op == '|' || op == '&')) ++i;
             tokens.push_back(line.substr(start, i - start));
             continue;
         }
@@ -86,50 +88,86 @@ static std::vector<std::string> lex(const std::string& line) {
     return tokens;
 }
 
+std::vector<std::string> aliasWords(const std::string& value) {
+    auto words = lex(value);
+    if (words.empty()) throw std::invalid_argument("empty alias");
+    for (const auto& word : words)
+        if (word.find_first_of("|<>&;") == 0)
+            throw std::invalid_argument("aliases accept words only");
+    return words;
+}
+
 std::vector<Statement> parse(const std::string& line) {
     auto tokens = lex(line);
     std::vector<Statement> statements;
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        if (i == 0 || tokens[i - 1] == "&") {
-            statements.emplace_back();
-            statements.back().pipeline.emplace_back();
+    When when = When::Always;
+    size_t i = 0;
+    while (i < tokens.size()) {
+        Statement statement;
+        statement.when = when;
+        statement.pipeline.emplace_back();
+        if (tokens[i] == "time") {
+            statement.timed = true;
+            ++i;
         }
-        auto& statement = statements.back();
-        auto& pipeline = statement.pipeline;
-        auto& command = pipeline.back();
-        const auto& token = tokens[i];
-        if (token == "&") {
-            if (command.words.empty()) throw std::invalid_argument("missing command");
-            statement.background = true;
-            continue;
+        while (i < tokens.size()) {
+            const auto& token = tokens[i];
+            if (token == ";" || token == "&" || token == "&&" || token == "||") break;
+            ++i;
+            auto& command = statement.pipeline.back();
+            if (!statement.label.empty()) statement.label += " ";
+            statement.label += token;
+            if (token == "|") {
+                if (command.words.empty()) throw std::invalid_argument("empty pipeline stage");
+                statement.pipeline.emplace_back();
+            } else if (token == "<" || token == ">" || token == ">>") {
+                if (i == tokens.size() || tokens[i].find_first_of("|<>&;") == 0)
+                    throw std::invalid_argument("missing redirection target");
+                auto kind = token == "<" ? Redirect::Input :
+                            token == ">" ? Redirect::Output : Redirect::Append;
+                command.redirects.push_back({kind, tokens[i]});
+                statement.label += " " + tokens[i++];
+            } else {
+                command.words.push_back(token);
+            }
         }
-        if (!statement.label.empty()) statement.label += " ";
-        statement.label += token;
-        if (token == "|") {
-            if (command.words.empty()) throw std::invalid_argument("empty pipeline stage");
-            pipeline.emplace_back();
-        } else if (token == "<" || token == ">" || token == ">>") {
-            if (++i == tokens.size() || tokens[i].find_first_of("|<>&;") == 0)
-                throw std::invalid_argument("missing redirection target");
-            auto kind = token == "<" ? Redirect::Input :
-                        token == ">" ? Redirect::Output : Redirect::Append;
-            command.redirects.push_back({kind, tokens[i]});
-            statement.label += " " + tokens[i];
-        } else if (token == ";") {
-            throw std::invalid_argument("unexpected operator");
-        } else {
-            command.words.push_back(token);
+        if (statement.pipeline.back().words.empty())
+            throw std::invalid_argument("missing command");
+        if (i < tokens.size()) {
+            const auto& op = tokens[i++];
+            statement.background = op == "&";
+            if (statement.background && (when != When::Always || statement.timed))
+                throw std::invalid_argument("only standalone pipelines can run in background");
+            when = op == "&&" ? When::Success : op == "||" ? When::Failure : When::Always;
+            if (when != When::Always && i == tokens.size())
+                throw std::invalid_argument("missing command after " + op);
         }
+        statements.push_back(std::move(statement));
     }
-    if (!statements.empty() && statements.back().pipeline.back().words.empty())
-        throw std::invalid_argument("missing command");
     return statements;
 }
 
-std::string expandWord(const std::string& raw, int status) {
-    std::string value;
+std::vector<std::string> expandWord(const std::string& raw, int status) {
+    // Build two spellings. The value is used for literal or unmatched words.
+    // The pattern protects quoted metacharacters even in a mixed word like "*"*.
+    std::string value, pattern;
+    bool wildcard = false;
+    auto append = [&](char c, bool literal) {
+        value += c;
+        if (c == '\\' || (literal && std::string_view("*?[]!-^").find(c) != std::string_view::npos))
+            pattern += '\\';
+        if (!literal && (c == '*' || c == '?' || c == '[')) wildcard = true;
+        pattern += c;
+    };
     char quote = 0;
-    for (size_t i = 0; i < raw.size();) {
+    size_t i = 0;
+    if (raw == "~" || raw.compare(0, 2, "~/") == 0) {
+        if (const char* home = std::getenv("HOME")) {
+            while (*home) append(*home++, true);
+            ++i;
+        }
+    }
+    while (i < raw.size()) {
         char c = raw[i++];
         if (c == quote) {
             quote = 0;
@@ -137,16 +175,24 @@ std::string expandWord(const std::string& raw, int status) {
             quote = c;
         } else if (c == '\\' && quote != '\'') {
             if (i == raw.size()) throw std::invalid_argument("trailing escape");
-            if (quote && raw[i] != '$' && raw[i] != '"' && raw[i] != '\\' && raw[i] != '`')
-                value += '\\';
-            value += raw[i++];
+            if (quote && raw[i] != '$' && raw[i] != '"' && raw[i] != '\\' && raw[i] != '\x60')
+                append('\\', true);
+            append(raw[i++], true);
         } else if (c == '$' && quote != '\'') {
-            value += parameter(raw, i, status);
+            for (char ch : parameter(raw, i, status)) append(ch, quote != 0);
         } else {
-            value += c;
+            append(c, quote != 0);
         }
     }
-    return value;
+    if (!wildcard) return {value};
+    struct Matches {
+        glob_t data{};
+        ~Matches() { globfree(&data); }
+    } matches;
+    int rc = glob(pattern.c_str(), 0, nullptr, &matches.data);
+    if (rc == GLOB_NOMATCH) return {value};
+    if (rc != 0) throw std::invalid_argument("cannot expand pattern: " + value);
+    return {matches.data.gl_pathv, matches.data.gl_pathv + matches.data.gl_pathc};
 }
 
 } // namespace mini
