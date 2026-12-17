@@ -1,0 +1,13 @@
+/build/
+/minishell
+/dist/
+*.o
+*.d
+*.core
+core
+__pycache__/
+*.py[cod]
+.cache/
+.vscode/
+.idea/
+.DS_Store
