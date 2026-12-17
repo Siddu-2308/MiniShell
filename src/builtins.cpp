@@ -9,11 +9,14 @@ namespace mini {
 
 bool Shell::isBuiltin(const std::string& name) const {
     return name == "cd" || name == "pwd" || name == "exit" || name == "echo" ||
-           name == "help" || name == "export" || name == "unset";
+           name == "jobs" || name == "fg" || name == "bg" || name == "kill" ||
+           name == "wait" || name == "help" || name == "export" || name == "unset";
 }
 
-int Shell::builtin(const Args& args) {
+int Shell::builtin(const Args& args, bool child) {
     const auto& name = args[0];
+    if (name == "jobs" || name == "fg" || name == "bg" || name == "kill" || name == "wait")
+        return jobs_.builtin(args, child);
     if (name == "exit") {
         if (args.size() > 2) return error("exit: too many arguments", 2);
         int code = status_;
@@ -63,7 +66,7 @@ int Shell::builtin(const Args& args) {
             if (result < 0) return systemError(name);
         }
     } else {
-        std::cout << "MiniShell built-ins: cd pwd exit echo help export unset\n";
+        std::cout << "MiniShell built-ins: cd pwd exit echo help export unset jobs fg bg kill wait\n";
     }
     return 0;
 }

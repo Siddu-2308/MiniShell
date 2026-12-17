@@ -21,7 +21,13 @@ struct Command {
 
 using Pipeline = std::vector<Command>;
 
-Pipeline parse(const std::string& line);
+struct Statement {
+    Pipeline pipeline;
+    bool background = false;
+    std::string label;
+};
+
+std::vector<Statement> parse(const std::string& line);
 std::string expandWord(const std::string& raw, int status);
 bool validName(const std::string& name);
 

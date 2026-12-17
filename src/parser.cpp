@@ -86,13 +86,25 @@ static std::vector<std::string> lex(const std::string& line) {
     return tokens;
 }
 
-Pipeline parse(const std::string& line) {
+std::vector<Statement> parse(const std::string& line) {
     auto tokens = lex(line);
-    if (tokens.empty()) return {};
-    Pipeline pipeline(1);
+    std::vector<Statement> statements;
     for (size_t i = 0; i < tokens.size(); ++i) {
+        if (i == 0 || tokens[i - 1] == "&") {
+            statements.emplace_back();
+            statements.back().pipeline.emplace_back();
+        }
+        auto& statement = statements.back();
+        auto& pipeline = statement.pipeline;
         auto& command = pipeline.back();
         const auto& token = tokens[i];
+        if (token == "&") {
+            if (command.words.empty()) throw std::invalid_argument("missing command");
+            statement.background = true;
+            continue;
+        }
+        if (!statement.label.empty()) statement.label += " ";
+        statement.label += token;
         if (token == "|") {
             if (command.words.empty()) throw std::invalid_argument("empty pipeline stage");
             pipeline.emplace_back();
@@ -102,14 +114,16 @@ Pipeline parse(const std::string& line) {
             auto kind = token == "<" ? Redirect::Input :
                         token == ">" ? Redirect::Output : Redirect::Append;
             command.redirects.push_back({kind, tokens[i]});
-        } else if (token == "&" || token == ";") {
+            statement.label += " " + tokens[i];
+        } else if (token == ";") {
             throw std::invalid_argument("unexpected operator");
         } else {
             command.words.push_back(token);
         }
     }
-    if (pipeline.back().words.empty()) throw std::invalid_argument("missing command");
-    return pipeline;
+    if (!statements.empty() && statements.back().pipeline.back().words.empty())
+        throw std::invalid_argument("missing command");
+    return statements;
 }
 
 std::string expandWord(const std::string& raw, int status) {
