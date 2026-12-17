@@ -1,5 +1,7 @@
 # MiniShell — A Custom Linux Shell in C++
 
+![MiniShell terminal banner showing a Linux pipeline that counts three lines](docs/minishell-banner.svg)
+
 A C++17 command interpreter for Linux with concurrent pipelines, terminal job control and a small line editor. The shell parses and executes commands itself using POSIX interfaces and the C++ standard library. Bash is used only in the test and benchmark harnesses.
 
 [Quick demo](#quick-demo) · [Architecture](#architecture) · [Tests](#verification) · [Benchmarks](benchmarks/README.md) · [Interview guide](CODE_WALKTHROUGH.md) · [Roadmap](ROADMAP.md)
