@@ -1,0 +1,21 @@
+name: Linux CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build C++17 and run unit and integration tests
+        run: make -j2 test
+      - name: Run the example script
+        run: make demo
+      - name: Check memory, leaks and undefined behavior
+        run: make -j2 sanitize DETECT_LEAKS=1
+      - name: Exercise benchmark workloads without timing thresholds
+        run: python3 benchmarks/benchmark.py --rounds 2 --warmups 1

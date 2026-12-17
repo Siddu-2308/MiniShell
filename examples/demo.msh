@@ -1,0 +1,15 @@
+# Run with ./minishell examples/demo.msh from the repository root.
+export TOPIC="process control"
+alias title='echo MiniShell'
+title "$TOPIC"
+echo "Three pipeline stages"
+printf '%s\n' linux pipes linux | sort | uniq -c
+false && echo skipped || echo "Recovered from status $?"
+echo "Headers in this checkout"
+echo include/*.hpp
+echo "Starting a background pipeline"
+sleep 0.1 | cat &
+jobs
+wait
+time seq 1 10000 | wc -l
+echo "Last status was $?"

@@ -45,3 +45,10 @@ clean:
 	rm -rf build minishell
 
 -include $(OBJECTS:.o=.d)
+
+.PHONY: benchmark demo
+benchmark: minishell
+	python3 benchmarks/benchmark.py
+
+demo: minishell
+	./minishell examples/demo.msh
